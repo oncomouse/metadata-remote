@@ -33,7 +33,6 @@
     const ButtonStatus = window.MetadataRemote.UI.ButtonStatus;
     
     // Store callbacks that will be set during initialization
-    let loadHistoryCallback = null;
     let hideInferenceSuggestionsCallback = null;
     
     // Import TransitionController (will be defined later)
@@ -145,7 +144,6 @@
          * @param {Object} callbacks - Object containing callback functions
          */
         init(callbacks) {
-            loadHistoryCallback = callbacks.loadHistory;
             hideInferenceSuggestionsCallback = callbacks.hideInferenceSuggestions;
             
             // Add keyboard event listener for extended fields toggle
@@ -263,6 +261,7 @@
          * @param {Function} showButtonStatus - Callback to show button status
          */
         async save(showButtonStatus) {
+            const stillSelected = State.captureSelection();
             if (!State.currentFile) return;
             
             // Store the currently focused element
@@ -308,6 +307,11 @@
                 }
             });
             
+            // A queued folder edit may change fields after this form was loaded.
+            // Only submit actual edits, never the stale snapshot of untouched tags.
+            for (const key of Object.keys(data)) {
+                if (data[key] === (State.originalMetadata[key] ?? '')) delete data[key];
+            }
             if (State.pendingAlbumArt) {
                 data.art = State.pendingAlbumArt;
             }
@@ -317,6 +321,7 @@
             
             try {
                 const result = await API.setMetadata(State.currentFile, data);
+                if (!stillSelected()) return;
                 
                 if (result.status === 'success') {
                     showButtonStatus(button, 'Saved!', 'success', 3000);
@@ -343,12 +348,11 @@
                         document.querySelector('.apply-folder-btn').style.display = 'none';
                     }
                     State.pendingAlbumArt = null;
-                    
-                    loadHistoryCallback();
                 } else {
                     showButtonStatus(button, 'Error', 'error');
                 }
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error('Error saving metadata:', err);
                 // Check for specific format-related errors
                 const errorMessage = err.message || '';
@@ -378,6 +382,7 @@
          * @param {Function} showButtonStatus - Callback to show button status
          */
         async resetForm(showButtonStatus) {
+            const stillSelected = State.captureSelection();
             if (!State.currentFile) return;
             
             // Store the currently focused element
@@ -388,6 +393,7 @@
             
             try {
                 const data = await API.getMetadata(State.currentFile);
+                if (!stillSelected()) return;
                 
                 State.originalMetadata = {
                     title: data.title || '',
@@ -459,6 +465,7 @@
                     }
                 }
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error('Error resetting form:', err);
                 showButtonStatus(button, '', 'error');
             }
@@ -470,6 +477,7 @@
          * @param {Function} showButtonStatus - Callback to show button status
          */
         async saveFieldToFile(field, showButtonStatus) {
+            const stillSelected = State.captureSelection();
             if (!State.currentFile) {
                 return;
             }
@@ -499,6 +507,7 @@
             
             try {
                 const result = await API.setMetadata(State.currentFile, data);
+                if (!stillSelected()) return;
                 
                 if (result.status === 'success') {
                     showButtonStatus(button, 'Saved to file!', 'success', 2000);
@@ -513,14 +522,12 @@
                     
                     // Hide controls after successful save
                     setTimeout(() => {
+                        if (!stillSelected() || input.value.trim() !== value) return;
                         this.hideFieldControls(field);
                     }, 1000);
-                    
-                    // Refresh history
-                    loadHistoryCallback();
-                    
+
                     // Maintain focus on the field
-                    if (input) {
+                    if (input && document.activeElement === button) {
                         input.focus();
                         // Check if it's a dynamic field by looking for data-dynamic attribute
                         const isDynamic = input.dataset.dynamic === 'true';
@@ -533,6 +540,7 @@
                     showButtonStatus(button, 'Failed to save', 'error');
                 }
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error(`Error saving ${field} to file:`, err);
                 showButtonStatus(button, err.message || 'Error saving field', 'error');
             }
@@ -544,9 +552,9 @@
          * Apply field value to all files in folder
          * @param {string} field - Field name to apply
          * @param {Function} showButtonStatus - Callback to show button status
-         * @param {Function} setFormEnabled - Callback to enable/disable form
          */
-        async applyFieldToFolder(field, showButtonStatus, setFormEnabled) {
+        async applyFieldToFolder(field, showButtonStatus) {
+            const stillSelected = State.captureSelection();
             if (!State.currentFile) return;
             
             const button = document.querySelector(`.apply-folder-btn-new[data-field="${field}"]`);
@@ -564,13 +572,13 @@
             const fieldLabel = labelElement ? labelElement.textContent : field;
             
             button.disabled = true;
-            setFormEnabled(false);
             showButtonStatus(button, 'Applying to folder...', 'processing');
             
             try {
                 // Send normalized value (single space becomes empty)
                 const normalizedValue = value === ' ' ? '' : value;
                 const result = await API.applyFieldToFolder(folderPath, field, normalizedValue);
+                if (!stillSelected()) return;
                 
                 const outcome = UIUtils.describeFolderResult(result);
                 
@@ -578,13 +586,12 @@
                     showButtonStatus(button, outcome.message, outcome.type, 3000);
                     State.originalMetadata[field] = value;
                     setTimeout(() => {
+                        if (!stillSelected() || input.value.trim() !== value) return;
                         this.hideFieldControls(field);
                     }, 1000);
-                    
-                    loadHistoryCallback();
-                    
+
                     // Maintain focus on the field
-                    if (input) {
+                    if (input && document.activeElement === button) {
                         input.focus();
                         // Check if it's a dynamic field by looking for data-dynamic attribute
                         const isDynamic = input.dataset.dynamic === 'true';
@@ -604,12 +611,12 @@
                     showButtonStatus(button, result.error || 'Failed to apply to folder', 'error');
                 }
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error(`Error applying ${fieldLabel} to folder:`, err);
                 showButtonStatus(button, err.message || 'Error applying to folder', 'error');
             }
             
             button.disabled = false;
-            setFormEnabled(true);
         },
         
         /**
@@ -1232,6 +1239,7 @@
          * @param {boolean} applyToFolder - Whether to apply to entire folder
          */
         async createNewField(applyToFolder) {
+            const stillSelected = State.captureSelection();
             const fieldNameInput = document.getElementById('new-field-name').value.trim();
             const fieldValue = document.getElementById('new-field-value').value.trim();
             
@@ -1307,6 +1315,7 @@
                 if (applyToFolder) {
                     const folderPath = State.currentFile.substring(0, State.currentFile.lastIndexOf('/'));
                     const result = await API.applyFieldToFolder(folderPath, fieldName, fieldValue);
+                    if (!stillSelected()) return;
                     const outcome = UIUtils.describeFolderResult(result, 'Created field in');
                     
                     if (outcome.ok) {
@@ -1315,12 +1324,7 @@
                         // For folder creation, we still need to reload to show the field in current file
                         // This is acceptable as it's less frequent than deletion
                         this.cancelNewField();
-                        
-                        // Refresh history to show new field creation
-                        if (loadHistoryCallback) {
-                            loadHistoryCallback();
-                        }
-                        
+
                         // Reload current file to show new field
                         if (window.MetadataRemote.Files && window.MetadataRemote.Files.Manager) {
                             window.MetadataRemote.Files.Manager.loadFile(State.currentFile, State.selectedListItem);
@@ -1330,6 +1334,7 @@
                     }
                 } else {
                     const result = await API.createField(State.currentFile, fieldName, fieldValue);
+                    if (!stillSelected()) return;
                     
                     if (result.status === 'success') {
                         UIUtils.showStatus('Field created successfully', 'success');
@@ -1355,12 +1360,7 @@
                                 if (window.MetadataRemote.Files && window.MetadataRemote.Files.Manager) {
                                     await window.MetadataRemote.Files.Manager.loadFile(State.currentFile, State.selectedListItem);
                                 }
-                                
-                                // Refresh history
-                                if (loadHistoryCallback) {
-                                    loadHistoryCallback();
-                                }
-                                
+
                                 return;
                             }
                         } else {
@@ -1373,12 +1373,7 @@
                                 await window.MetadataRemote.Files.Manager.loadFile(State.currentFile, State.selectedListItem);
                             }
                             UIUtils.showStatus('Field created successfully', 'success');
-                            
-                            // Refresh history
-                            if (loadHistoryCallback) {
-                                loadHistoryCallback();
-                            }
-                            
+
                             // Focus the new field where it is shown under the name it was given
                             const created = Array.from(document.querySelectorAll('#dynamic-fields-container [data-field]'))
                                 .find(el => el.tagName === 'INPUT' && this.isListedAs(el.dataset.field, fieldName));
@@ -1418,15 +1413,12 @@
                             }
                         }
                         
-                        // Refresh history
-                        if (loadHistoryCallback) {
-                            loadHistoryCallback();
-                        }
                     } else {
                         UIUtils.showStatus(result.error || 'Failed to create field', 'error');
                     }
                 }
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error('Error creating field:', err);
                 // Extract the actual error message if available
                 const errorMessage = err.message || 'Error creating field';
@@ -1842,6 +1834,7 @@
          * @param {string} fieldId - Field ID to delete
          */
         async deleteFromFile(fieldId) {
+            const stillSelected = State.captureSelection();
             const confirmUI = document.querySelector('.delete-confirmation');
             const deleteBtn = document.querySelector(`button[onclick*="deleteField('${fieldId}')"]`) || 
                               document.querySelector(`.dynamic-field[data-field-id="${fieldId}"] .delete-field-btn`);
@@ -1882,6 +1875,7 @@
                 }
                 
                 const result = await API.deleteMetadataField(State.currentFile, fieldId);
+                if (!stillSelected()) return;
                 
                 if (result.status === 'success') {
                     // Get field display name for success message
@@ -1963,14 +1957,11 @@
                         }
                     }
                     
-                    // Refresh history
-                    if (loadHistoryCallback) {
-                        loadHistoryCallback();
-                    }
                 } else {
                     UIUtils.showStatus(result.error || 'Failed to delete field', 'error');
                 }
             } catch (error) {
+                if (!stillSelected()) return;
                 console.error('Error deleting field:', error);
                 UIUtils.showStatus('Failed to delete field', 'error');
             }
@@ -1982,13 +1973,7 @@
          * @param {string} fieldId - Field ID to delete
          */
         async confirmBatchDelete(fieldId) {
-            // Check if another batch operation is in progress
-            if (window.MetadataRemote.batchOperationInProgress) {
-                UIUtils.showStatus('Another batch operation is in progress', 'warning');
-                this.cancelDelete(fieldId);
-                return;
-            }
-            
+            const stillSelected = State.captureSelection();
             // Determine the next field to focus BEFORE deletion
             const nextFieldElement = this.findNextField(fieldId);
             const prevFieldElement = !nextFieldElement ? this.findPreviousField(fieldId) : null;
@@ -2005,10 +1990,7 @@
                 // No suitable field found, will focus on new field header
                 focusTargetIsNewFieldHeader = true;
             }
-            
-            // Set lock
-            window.MetadataRemote.batchOperationInProgress = true;
-            
+
             const deleteBtn = document.querySelector(`button[onclick*="deleteField('${fieldId}')"]`) || 
                               document.querySelector(`.dynamic-field[data-field-id="${fieldId}"] .delete-field-btn`);
             
@@ -2035,6 +2017,7 @@
             try {
                 const folderPath = State.currentPath || '';
                 const result = await API.deleteFieldFromFolder(folderPath, fieldId);
+                if (!stillSelected()) return;
                 
                 if (result.status === 'success' || result.status === 'partial') {
                     // Show success checkmark briefly
@@ -2056,6 +2039,7 @@
                     UIUtils.showStatus(message, result.status === 'partial' ? 'warning' : 'success');
                     
                     setTimeout(() => {
+                        if (!stillSelected()) return;
                         // Save the current focused pane before reloading
                         const currentFocusedPane = State.focusedPane;
                         
@@ -2063,12 +2047,11 @@
                         if (window.MetadataRemote.Files?.Manager) {
                             window.MetadataRemote.Files.Manager.loadFile(State.currentFile, State.selectedListItem);
                         }
-                        if (loadHistoryCallback) {
-                            loadHistoryCallback();
-                        }
                         
+                        const sameReload = State.captureSelection();
                         // Restore focus after reload completes
                         setTimeout(() => {
+                            if (!sameReload()) return;
                             // Restore the focused pane state
                             State.focusedPane = currentFocusedPane;
                             
@@ -2095,12 +2078,12 @@
                             }
                         }, 100);
                     }, 1000);
-                    
                 } else {
                     throw new Error(result.error || 'Failed to delete field from folder');
                 }
                 
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error('Error in batch field deletion:', err);
                 UIUtils.showStatus(err.message || 'Error deleting field from folder', 'error');
                 
@@ -2110,9 +2093,6 @@
                     deleteBtn.disabled = false;
                     deleteBtn.classList.remove('success');
                 }
-            } finally {
-                // Release lock
-                window.MetadataRemote.batchOperationInProgress = false;
             }
         },
 
@@ -2169,7 +2149,7 @@
             this.cancelFolderApply(field);
             
             // Then call the original applyFieldToFolder function
-            this.applyFieldToFolder(field, ButtonStatus.showButtonStatus, UIUtils.setFormEnabled);
+            this.applyFieldToFolder(field, ButtonStatus.showButtonStatus);
         },
         
         // Expose dynamicFields for modal access

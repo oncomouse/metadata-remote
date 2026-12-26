@@ -22,6 +22,7 @@ import os
 import logging
 
 from config import MUSIC_DIR, AUDIO_EXTENSIONS, logger
+from core.edit_queue import track_files
 from core.file_utils import validate_path, is_within_music_dir, describe_error
 
 def process_folder_files(folder_path, process_func, process_name):
@@ -65,7 +66,7 @@ def process_folder_files(folder_path, process_func, process_name):
         errors = []
         
         # Process each file
-        for file_path in audio_files:
+        for file_path in track_files(audio_files):
             filename = os.path.basename(file_path)
             try:
                 if process_func(file_path) is False:

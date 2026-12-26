@@ -221,6 +221,10 @@
          * @param {boolean} isCancel - Whether this is a cancel action (vs apply)
          */
         close(isCancel = false) {
+            this.submission = null;
+            this.textarea.disabled = false;
+            ButtonStatus.clearButtonStatus(this.applyFileBtn);
+            ButtonStatus.clearButtonStatus(this.applyFolderBtn);
             this.overlay.classList.remove('active');
             this.box.classList.remove('active');
             
@@ -459,6 +463,9 @@
          * Apply changes to file
          */
         async applyToFile() {
+            const sameFile = State.captureSelection();
+            const submission = this.submission = Symbol();
+            const stillSelected = () => sameFile() && this.submission === submission;
             const button = this.applyFileBtn;
             const field = this.currentField;
             const value = this.textarea.value;
@@ -477,6 +484,7 @@
                 
                 // Call API
                 const result = await API.setMetadata(State.currentFile, data);
+                if (!stillSelected()) return;
                 
                 if (result.status === 'success') {
                     // Update state
@@ -497,16 +505,12 @@
                     ButtonStatus.showButtonStatus(button, 'Saved!', 'success', 2000);
                     
                     // Close modal after delay
-                    setTimeout(() => this.close(), 1500);
-                    
-                    // Refresh history
-                    if (window.MetadataRemote.History && window.MetadataRemote.History.Manager) {
-                        window.MetadataRemote.History.Manager.loadHistory();
-                    }
+                    setTimeout(() => { if (stillSelected()) this.close(); }, 1500);
                 } else {
                     throw new Error(result.error || 'Failed to save');
                 }
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error('Error saving field:', err);
                 ButtonStatus.showButtonStatus(button, err.message || 'Error', 'error');
                 
@@ -520,6 +524,9 @@
          * Apply changes to folder
          */
         async applyToFolder() {
+            const sameFile = State.captureSelection();
+            const submission = this.submission = Symbol();
+            const stillSelected = () => sameFile() && this.submission === submission;
             const button = this.applyFolderBtn;
             const field = this.currentField;
             const value = this.textarea.value;
@@ -535,6 +542,7 @@
             
             try {
                 const result = await API.applyFieldToFolder(folderPath, field, value);
+                if (!stillSelected()) return;
                 const outcome = UIUtils.describeFolderResult(result);
                 
                 if (outcome.ok) {
@@ -558,28 +566,26 @@
                     // Close modal after delay
                     const file = State.currentFile;
                     setTimeout(() => {
+                        if (!stillSelected()) return;
                         this.close();
                         // Some files failed, possibly this one: show what the file now contains
                         if (outcome.partial && window.MetadataRemote.Metadata.Editor) {
                             window.MetadataRemote.Metadata.Editor.reloadCurrentFile(file);
                         }
                     }, 2000);
-                    
-                    // Refresh history
-                    if (window.MetadataRemote.History && window.MetadataRemote.History.Manager) {
-                        window.MetadataRemote.History.Manager.loadHistory();
-                    }
                 } else {
                     throw new Error(result.error || 'Failed to apply to folder');
                 }
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error('Error applying to folder:', err);
                 ButtonStatus.showButtonStatus(button, err.message || 'Error', 'error');
             } finally {
-                // Re-enable controls
-                button.disabled = false;
-                this.applyFileBtn.disabled = false;
-                this.textarea.disabled = false;
+                if (stillSelected()) {
+                    button.disabled = false;
+                    this.applyFileBtn.disabled = false;
+                    this.textarea.disabled = false;
+                }
             }
         }
     };

@@ -51,11 +51,14 @@
          * Load history from API and update UI
          */
         async loadHistory() {
+            const request = this.latestRequest = Symbol();
             try {
                 const data = await API.loadHistory();
+                if (request !== this.latestRequest) return;
                 State.historyActions = data.actions;
                 this.updateHistoryList();
             } catch (err) {
+                if (request !== this.latestRequest) return;
                 console.error('Error loading history:', err);
                 document.getElementById('history-list').innerHTML = '<div class="history-error">Error loading history</div>';
             }
@@ -329,17 +332,10 @@
             this.updateHistoryList(); // Re-render to show processing state
             
             try {
-                // Get action details before undo
-                const actionDetails = await API.getHistoryAction(State.selectedHistoryAction);
-                
-                // Remember current state
+                const stillSelected = State.captureSelection();
                 const currentFileBefore = State.currentFile;
-                const currentPathBefore = State.currentPath;
-                
-                
-                // Perform the undo
                 const result = await API.undoAction(State.selectedHistoryAction);
-                
+
                 if (result.status === 'success' || result.status === 'partial') {
                     if (result.status === 'partial') {
                         console.warn('Undo finished with errors:', result.errors);
@@ -348,11 +344,11 @@
                         showStatusCallback(`Undo successful! ${result.filesUpdated} file(s) reverted.`, 'success');
                     }
                     
-                    // Always reload the file list
-                    await loadFilesCallback(currentPathBefore);
+                    // Never navigate back to the folder where the operation started.
+                    if (stillSelected()) await loadFilesCallback(State.currentPath);
                     
                     // Reload the current file to show its restored state
-                    if (currentFileBefore) {
+                    if (currentFileBefore && stillSelected()) {
                         const listItem = document.querySelector(`#file-list li[data-filepath="${currentFileBefore}"]`);
                         if (listItem) {
                             await loadFileCallback(currentFileBefore, listItem);
@@ -403,17 +399,10 @@
             this.updateHistoryList(); // Re-render to show processing state
             
             try {
-                // Get action details before redo
-                const actionDetails = await API.getHistoryAction(State.selectedHistoryAction);
-                
-                // Remember current state
+                const stillSelected = State.captureSelection();
                 const currentFileBefore = State.currentFile;
-                const currentPathBefore = State.currentPath;
-                
-                
-                // Perform the redo
                 const result = await API.redoAction(State.selectedHistoryAction);
-                
+
                 if (result.status === 'success' || result.status === 'partial') {
                     if (result.status === 'partial') {
                         console.warn('Redo finished with errors:', result.errors);
@@ -422,11 +411,11 @@
                         showStatusCallback(`Redo successful! ${result.filesUpdated} file(s) updated.`, 'success');
                     }
                     
-                    // Always reload the file list
-                    await loadFilesCallback(currentPathBefore);
+                    // Never navigate back to the folder where the operation started.
+                    if (stillSelected()) await loadFilesCallback(State.currentPath);
                     
                     // Reload the current file to show its restored state
-                    if (currentFileBefore) {
+                    if (currentFileBefore && stillSelected()) {
                         const listItem = document.querySelector(`#file-list li[data-filepath="${currentFileBefore}"]`);
                         if (listItem) {
                             await loadFileCallback(currentFileBefore, listItem);

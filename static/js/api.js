@@ -33,6 +33,9 @@ window.MetadataRemote.API = {
      * @returns {Promise} Response data
      */
     async call(url, options = {}) {
+        if (options.method === 'POST' || options.method === 'DELETE') {
+            options.headers = { ...options.headers, Prefer: 'respond-async' };
+        }
         let response;
         try {
             response = await fetch(url, options);
@@ -64,7 +67,11 @@ window.MetadataRemote.API = {
             throw error;
         }
         
-        return await response.json();
+        const data = await response.json();
+        if (response.status === 202 && data.jobId) {
+            return window.MetadataRemote.EditJobs.wait(data.jobId);
+        }
+        return data;
     },
     
     // Tree and folder operations

@@ -202,6 +202,16 @@
          * @param {string} folderPath - Path to the folder
          */
         async loadFiles(folderPath) {
+            const requestId = ++State.loadFolderRequestId;
+            if (State.currentPath !== folderPath) {
+                ++State.loadFileRequestId;
+                State.currentFile = null;
+                State.selectedListItem = null;
+                State.currentFiles = [];
+                document.getElementById('file-list').replaceChildren();
+                document.getElementById('metadata-section').style.display = 'none';
+                document.getElementById('no-file-message').style.display = '';
+            }
             State.currentPath = folderPath;
             document.getElementById('file-count').textContent = '(loading...)';
             
@@ -209,6 +219,7 @@
             
             try {
                 const data = await API.loadFiles(folderPath);
+                if (requestId !== State.loadFolderRequestId) return;
                 
                 // Store the raw file data
                 State.currentFiles = data.files;
@@ -228,6 +239,7 @@
                 }));
                 
             } catch (err) {
+                if (requestId !== State.loadFolderRequestId) return;
                 console.error('Error loading files:', err);
                 UIUtils.showStatus('Error loading files', 'error');
                 document.getElementById('file-count').textContent = '(error)';
@@ -477,8 +489,7 @@
                         track: data.track || '',
                         disc: data.disc || ''
                     };
-                    
-                    
+
                     // Store all fields data if available, but don't overwrite standard fields
                     if (data.all_fields) {
                         const standardFields = ['title', 'artist', 'album', 'albumartist', 'date', 'genre', 'composer', 'track', 'disc'];
@@ -605,9 +616,9 @@
          * Save the new filename
          * @param {Function} showButtonStatus - Callback to show button status
          * @param {Function} loadFilesCallback - Callback to reload files
-         * @param {Function} loadHistoryCallback - Callback to reload history
          */
-        async saveFilename(showButtonStatus, loadFilesCallback, loadHistoryCallback) {
+        async saveFilename(showButtonStatus, loadFilesCallback) {
+            const stillSelected = State.captureSelection();
             const button = document.querySelector('.filename-save');
             const newName = document.getElementById('filename-input').value.trim();
             if (!newName || newName === State.originalFilename) {
@@ -620,6 +631,7 @@
             
             try {
                 const result = await API.renameFile(State.currentFile, newName);
+                if (!stillSelected()) return;
                 
                 if (result.status === 'success') {
                     // The server may have changed the name (it appends the extension
@@ -631,7 +643,6 @@
                     document.getElementById('filename-input').value = finalName;
                     showButtonStatus(button, 'Renamed!', 'success', 800);
                     loadFilesCallback(State.currentPath);
-                    loadHistoryCallback();
                     
                     // Leave the edit row visible long enough for the status to be seen
                     setTimeout(() => {
@@ -645,6 +656,7 @@
                     showButtonStatus(button, result.error || 'Error', 'error');
                 }
             } catch (err) {
+                if (!stillSelected()) return;
                 console.error('Error renaming file:', err);
                 // err.message is the server's reason ("File already exists", ...)
                 showButtonStatus(button, err.message || 'Error', 'error');

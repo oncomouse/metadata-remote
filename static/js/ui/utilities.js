@@ -89,7 +89,7 @@
          */
         setFormEnabled(enabled) {
             const inputs = document.querySelectorAll('#metadata-form input');
-            const buttons = document.querySelectorAll('button');
+            const buttons = document.querySelectorAll('#metadata-section button');
             
             inputs.forEach(input => input.disabled = !enabled);
             buttons.forEach(button => {

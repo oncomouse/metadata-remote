@@ -147,6 +147,13 @@ When you click on an empty metadata field, Metadata Remote will:
 - **Album Art**: Upload once, apply to entire album folders
 - **Smart workflow**: Navigate → Edit → Apply to folder
 
+### Background edits
+Edits run one at a time in the order the server accepts them. You can browse other folders and submit more edits while a batch runs. The lower-right card shows the active edit, files processed (including skipped and failed files), percentage complete, and number waiting. Single-file edits finish in one step.
+
+Refreshing the page does not stop an edit. Like history, the queue lives in one server process: keep Gunicorn at one worker and let the queue finish before restarting the server. A restart can leave a batch partially applied. Up to 32 edits can be outstanding at once.
+
+API clients can send `Prefer: respond-async` on edit requests to receive `202` with a `jobId`. Poll `GET /jobs?id=<jobId>` for the active queue and `finished[jobId]` containing the original `code` and `result`. The server keeps the last 128 completions; a null entry means the result is unavailable. Without this header, edit requests return the original response when the queued operation finishes.
+
 ### Album Art Management
 - **Upload**: Click "Upload" to choose new art
 - **Apply to file**: Save only the album art without other metadata

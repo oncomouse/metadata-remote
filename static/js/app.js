@@ -103,14 +103,11 @@ const AudioMetadataEditor = {
         
         // Metadata modules
         MetadataEditor.init({
-            loadHistory: () => HistoryManager.loadHistory(),
             hideInferenceSuggestions: (field) => InferenceUI.hideInferenceSuggestions(field)
         });
         
         AlbumArt.init({
-            showStatus: UIUtils.showStatus,
-            loadHistory: () => HistoryManager.loadHistory(),
-            setFormEnabled: UIUtils.setFormEnabled
+            showStatus: UIUtils.showStatus
         });
         
         InferenceUI.setupInferenceHandlers();
@@ -347,8 +344,7 @@ const AudioMetadataEditor = {
     async saveFilename() {
         await FilesManager.saveFilename(
             ButtonStatus.showButtonStatus,
-            this.loadFiles.bind(this),
-            () => HistoryManager.loadHistory()
+            this.loadFiles.bind(this)
         );
     }
 };
@@ -395,10 +391,7 @@ function applyArtToFolder() {
 
 // Metadata operations
 function applyFieldToFolder(field) {
-    MetadataEditor.applyFieldToFolder(field, 
-        ButtonStatus.showButtonStatus,
-        UIUtils.setFormEnabled
-    );
+    MetadataEditor.applyFieldToFolder(field, ButtonStatus.showButtonStatus);
 }
 
 function saveFieldToFile(field) {

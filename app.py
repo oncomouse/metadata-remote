@@ -15,6 +15,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from flask import Flask, jsonify, request, render_template, send_file, Response
+from contextlib import nullcontext
+from functools import wraps
 import json
 import os
 import logging
@@ -72,8 +74,55 @@ from core.album_art.manager import (
     prepare_batch_album_art_change, record_batch_album_art_history
 )
 from core.batch.processor import process_folder_files
+from core.edit_queue import EditQueue, file_lock, track_files
 
 app = Flask(__name__)
+
+edits = EditQueue()
+
+
+def edit(label, *, body=False):
+    """Capture inputs now; never pass a live request to the background thread."""
+    def decorate(view):
+        @wraps(view)
+        def submit(**kwargs):
+            if body:
+                kwargs['data'] = request.json
+                if not isinstance(kwargs['data'], dict):
+                    return jsonify(error='Expected a JSON object'), 400
+
+            def run():
+                # Folder and multi-file history operations lock one file at a
+                # time in track_files. Single-file edits lock the whole edit.
+                target = kwargs.get('filename')
+                if view.__name__ == 'create_custom_field':
+                    target = kwargs['data'].get('filepath')
+                if 'action_id' in kwargs:
+                    action = history.get_action(kwargs['action_id'])
+                    if action and len(action.files) == 1:
+                        target = action.files[0]
+                lock = file_lock(os.path.join(MUSIC_DIR, target)) if target else nullcontext()
+                with app.app_context(), lock:
+                    response = app.make_response(view(**kwargs))
+                    return response.get_json(), response.status_code
+
+            submitted = edits.submit(label, run)
+            if not submitted:
+                return jsonify(error='Edit queue full. Try again later.'), 429
+            job_id, future = submitted
+            if request.headers.get('Prefer') == 'respond-async':
+                return jsonify(jobId=job_id), 202
+            # Preserve existing API responses for non-UI clients.
+            result, code = future.result()
+            return jsonify(result), code
+        return submit
+    return decorate
+
+
+@app.get('/jobs')
+def edit_status():
+    return jsonify(edits.snapshot(request.args.getlist('id')))
+
 
 # Configure for reverse proxy
 # This ensures Flask correctly interprets headers set by the reverse proxy
@@ -471,10 +520,10 @@ def get_files(folder_path=''):
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/rename', methods=['POST'])
-def rename_file():
+@edit('Rename file', body=True)
+def rename_file(data):
     """Rename a file"""
     try:
-        data = request.json
         old_path = validate_path(os.path.join(MUSIC_DIR, data['oldPath']))
         new_name = data['newName']
         
@@ -515,10 +564,10 @@ def rename_file():
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/rename-folder', methods=['POST'])
-def rename_folder():
+@edit('Rename folder', body=True)
+def rename_folder(data):
     """Rename a folder and update all associated paths"""
     try:
-        data = request.json
         old_path = validate_path(os.path.join(MUSIC_DIR, data['oldPath']))
         new_name = data['newName']
         
@@ -600,17 +649,11 @@ def get_metadata(filename):
     try:
         filepath = validate_path(os.path.join(MUSIC_DIR, filename))
         
-        # Get standard fields (for compatibility)
-        standard_fields = read_metadata(filepath)
-        
-        # Get only existing standard fields
-        existing_standard_fields = mutagen_handler.read_existing_metadata(filepath)
-        
-        # Discover all fields
-        all_fields = mutagen_handler.discover_all_metadata(filepath)
-        
-        # Get album art
-        art = extract_album_art(filepath)
+        with file_lock(filepath):
+            standard_fields = read_metadata(filepath)
+            existing_standard_fields = mutagen_handler.read_existing_metadata(filepath)
+            all_fields = mutagen_handler.discover_all_metadata(filepath)
+            art = extract_album_art(filepath)
         standard_fields['hasArt'] = bool(art)
         standard_fields['art'] = art
         
@@ -645,7 +688,8 @@ def get_metadata(filename):
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/metadata/<path:filename>', methods=['POST'])
-def set_metadata(filename):
+@edit('Save metadata', body=True)
+def set_metadata(filename, data):
     """Set metadata for a file"""
     try:
         filepath = validate_path(os.path.join(MUSIC_DIR, filename))
@@ -653,7 +697,6 @@ def set_metadata(filename):
         if not os.path.exists(filepath):
             return jsonify({'error': 'File not found'}), 404
         
-        data = request.json
         
         # Get current metadata before changes using the correct method for OGG/OPUS
         current_metadata = read_metadata(filepath)
@@ -717,6 +760,7 @@ def set_metadata(filename):
 
 
 @app.route('/metadata/<path:filename>/<field_id>', methods=['DELETE'])
+@edit('Delete field')
 def delete_metadata_field(filename, field_id):
     """Delete a metadata field from a file"""
     try:
@@ -777,12 +821,12 @@ def delete_metadata_field(filename, field_id):
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/metadata/create-field', methods=['POST'])
-def create_custom_field():
+@edit('Create field', body=True)
+def create_custom_field(data):
     """
     Create a custom metadata field in one file, with history tracking.
     Folder-wide creation goes through /apply-field-to-folder.
     """
-    data = request.json
     
     filepath = data.get('filepath')
     field_name = data.get('field_name')
@@ -886,9 +930,9 @@ def create_custom_field():
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/apply-art-to-folder', methods=['POST'])
-def apply_art_to_folder():
+@edit('Apply album art', body=True)
+def apply_art_to_folder(data):
     """Apply album art to all audio files in a folder"""
-    data = request.json
     folder_path = data.get('folderPath', '')
     art_data = data.get('art')
 
@@ -896,19 +940,10 @@ def apply_art_to_folder():
         return jsonify({'error': 'No album art provided'}), 400
 
     try:
-        abs_folder_path = validate_path(os.path.join(MUSIC_DIR, folder_path) if folder_path else MUSIC_DIR)
-    
-        # Collect the current album art of each file for history
-        audio_files = []
-        if os.path.isdir(abs_folder_path):
-            for filename in os.listdir(abs_folder_path):
-                file_path = os.path.join(abs_folder_path, filename)
-                if os.path.isfile(file_path) and filename.lower().endswith(AUDIO_EXTENSIONS):
-                    audio_files.append(file_path)
-    
-        file_changes = prepare_batch_album_art_change(folder_path, art_data, audio_files)
-    
+        file_changes = []
+
         def apply_art(file_path):
+            file_changes.extend(prepare_batch_album_art_change(folder_path, art_data, [file_path]))
             apply_metadata_to_file(file_path, {}, art_data)
     
         # A missing or empty folder is reported by process_folder_files
@@ -929,9 +964,9 @@ def apply_art_to_folder():
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/apply-field-to-folder', methods=['POST'])
-def apply_field_to_folder():
+@edit('Apply field', body=True)
+def apply_field_to_folder(data):
     """Apply a specific metadata field to all audio files in a folder"""
-    data = request.json
     folder_path = data.get('folderPath', '')
     field = data.get('field')
     value = data.get('value', '').strip()
@@ -944,64 +979,57 @@ def apply_field_to_folder():
         file_changes = []
         files_to_create = []
         create_values = {}
-        abs_folder_path = validate_path(os.path.join(MUSIC_DIR, folder_path) if folder_path else MUSIC_DIR)
-        
-        # A missing folder is reported by process_folder_files below
-        filenames = os.listdir(abs_folder_path) if os.path.isdir(abs_folder_path) else []
-        
-        for filename in filenames:
-            file_path = os.path.join(abs_folder_path, filename)
-            if os.path.isfile(file_path) and filename.lower().endswith(AUDIO_EXTENSIONS):
-                try:
-                    # Check if field exists using both methods
-                    existing_metadata = mutagen_handler.read_existing_metadata(file_path)
-                    all_discovered = mutagen_handler.discover_all_metadata(file_path)
-                    
-                    # Check all case variations
-                    field_lower = field.lower()
-                    field_upper = field.upper()
-                    
-                    # For standard fields, check exact match
-                    field_exists = (field in existing_metadata or 
-                                  field_lower in existing_metadata or
-                                  field_upper in existing_metadata or
-                                  field in all_discovered or
-                                  field_lower in all_discovered or
-                                  field_upper in all_discovered)
-                    
-                    # For custom fields, also check format-specific representations with case variations
-                    if not field_exists and field.lower() not in ['title', 'artist', 'album', 'albumartist', 'date', 'genre', 'track', 'disc', 'composer']:
-                        # Check if any discovered field matches case-insensitively
-                        for discovered_field in all_discovered.keys():
-                            # For format-specific fields, extract the actual field name
-                            actual_field_name = discovered_field
-                            if discovered_field.startswith('TXXX:'):
-                                actual_field_name = discovered_field[5:]
-                            elif discovered_field.startswith('WM/'):
-                                actual_field_name = discovered_field[3:]
-                            elif discovered_field.startswith('----:com.apple.iTunes:'):
-                                actual_field_name = discovered_field[22:]
-                            
-                            # Case-insensitive comparison
-                            if actual_field_name.lower() == field.lower():
-                                field_exists = True
-                                break
-                    
-                    if field_exists:
-                        # Get existing value for update tracking
-                        old_value = (existing_metadata.get(field) or 
-                                   existing_metadata.get(field.upper()) or
-                                   all_discovered.get(field, {}).get('value') or
-                                   all_discovered.get(field.upper(), {}).get('value') or '')
-                        file_changes.append((file_path, old_value, value))
-                    else:
-                        # Track for creation
-                        files_to_create.append(file_path)
-                        create_values[file_path] = value
-                except Exception as e:
-                    logger.warning(f"Error pre-scanning {filename}: {str(e)}")
-        
+
         def apply_field(file_path):
+            filename = os.path.basename(file_path)
+            try:
+                # Check if field exists using both methods
+                existing_metadata = mutagen_handler.read_existing_metadata(file_path)
+                all_discovered = mutagen_handler.discover_all_metadata(file_path)
+
+                # Check all case variations
+                field_lower = field.lower()
+                field_upper = field.upper()
+
+                # For standard fields, check exact match
+                field_exists = (field in existing_metadata or
+                              field_lower in existing_metadata or
+                              field_upper in existing_metadata or
+                              field in all_discovered or
+                              field_lower in all_discovered or
+                              field_upper in all_discovered)
+
+                # For custom fields, also check format-specific representations with case variations
+                if not field_exists and field.lower() not in ['title', 'artist', 'album', 'albumartist', 'date', 'genre', 'track', 'disc', 'composer']:
+                    # Check if any discovered field matches case-insensitively
+                    for discovered_field in all_discovered.keys():
+                        # For format-specific fields, extract the actual field name
+                        actual_field_name = discovered_field
+                        if discovered_field.startswith('TXXX:'):
+                            actual_field_name = discovered_field[5:]
+                        elif discovered_field.startswith('WM/'):
+                            actual_field_name = discovered_field[3:]
+                        elif discovered_field.startswith('----:com.apple.iTunes:'):
+                            actual_field_name = discovered_field[22:]
+
+                        # Case-insensitive comparison
+                        if actual_field_name.lower() == field.lower():
+                            field_exists = True
+                            break
+
+                if field_exists:
+                    # Get existing value for update tracking
+                    old_value = (existing_metadata.get(field) or
+                               existing_metadata.get(field.upper()) or
+                               all_discovered.get(field, {}).get('value') or
+                               all_discovered.get(field.upper(), {}).get('value') or '')
+                    file_changes.append((file_path, old_value, value))
+                else:
+                    # Track for creation
+                    files_to_create.append(file_path)
+                    create_values[file_path] = value
+            except Exception as e:
+                logger.warning(f"Error pre-scanning {filename}: {str(e)}")
             apply_metadata_to_file(file_path, {field: value})
         
         payload, status_code, succeeded = process_folder_files(folder_path, apply_field, f"updated with {field}")
@@ -1031,9 +1059,9 @@ def apply_field_to_folder():
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/delete-field-from-folder', methods=['POST'])
-def delete_field_from_folder():
+@edit('Delete folder field', body=True)
+def delete_field_from_folder(data):
     """Delete a metadata field from all audio files in a folder"""
-    data = request.json
     folder_path = data.get('folderPath', '')
     field_id = data.get('fieldId')
     
@@ -1043,24 +1071,15 @@ def delete_field_from_folder():
     try:
         # Collect current values for history
         old_values = {}
-        abs_folder_path = validate_path(os.path.join(MUSIC_DIR, folder_path) if folder_path else MUSIC_DIR)
-        
-        # A missing folder is reported by process_folder_files below
-        filenames = os.listdir(abs_folder_path) if os.path.isdir(abs_folder_path) else []
-        
-        for filename in filenames:
-            file_path = os.path.join(abs_folder_path, filename)
-            if os.path.isfile(file_path) and filename.lower().endswith(AUDIO_EXTENSIONS):
-                try:
-                    all_fields = mutagen_handler.get_all_fields(file_path)
-                    metadata = mutagen_handler.read_metadata(file_path)
-                    old_values[file_path] = all_fields.get(field_id, {}).get('value', '') or metadata.get(field_id, '')
-                except Exception as e:
-                    logger.warning(f"Error pre-scanning {filename}: {str(e)}")
-        
-        # Process deletions. delete_field returns False for a file that does not
-        # contain the field (counted as skipped) and raises if the file cannot be written.
+
         def delete_field_from_file(file_path):
+            filename = os.path.basename(file_path)
+            try:
+                all_fields = mutagen_handler.get_all_fields(file_path)
+                metadata = mutagen_handler.read_metadata(file_path)
+                old_values[file_path] = all_fields.get(field_id, {}).get('value', '') or metadata.get(field_id, '')
+            except Exception as e:
+                logger.warning(f"Error pre-scanning {filename}: {str(e)}")
             return mutagen_handler.delete_field(file_path, field_id)
         
         payload, status_code, succeeded = process_folder_files(folder_path, delete_field_from_file, f"deleted field {field_id}")
@@ -1098,6 +1117,7 @@ def get_history_action(action_id):
     return jsonify(action.get_details())
 
 @app.route('/history/<action_id>/undo', methods=['POST'])
+@edit('Undo')
 def undo_action(action_id):
     """Undo a specific action"""
     action = history.get_action(action_id)
@@ -1125,7 +1145,7 @@ def undo_action(action_id):
         
         elif action.action_type == ActionType.BATCH_METADATA:
             # Undo batch metadata changes
-            for filepath in action.files:
+            for filepath in track_files(action.files):
                 try:
                     old_value = action.old_values.get(filepath, '')
                     apply_metadata_to_file(filepath, {action.field: old_value})
@@ -1153,7 +1173,7 @@ def undo_action(action_id):
         
         elif action.action_type == ActionType.BATCH_ALBUM_ART:
             # Undo batch album art changes
-            for filepath in action.files:
+            for filepath in track_files(action.files):
                 try:
                     old_art_path = action.old_values.get(filepath, '')
                     if old_art_path:
@@ -1182,7 +1202,7 @@ def undo_action(action_id):
         
         elif action.action_type == ActionType.BATCH_DELETE_FIELD:
             # Undo batch field deletion by restoring fields
-            for filepath in action.files:
+            for filepath in track_files(action.files):
                 try:
                     old_value = action.old_values.get(filepath, '')
                     if old_value:
@@ -1208,7 +1228,7 @@ def undo_action(action_id):
         
         elif action.action_type == ActionType.BATCH_CREATE_FIELD:
             # Undo batch field creation
-            for filepath in action.files:
+            for filepath in track_files(action.files):
                 try:
                     success = mutagen_handler.delete_field(filepath, action.field)
                     if success:
@@ -1246,6 +1266,7 @@ def undo_action(action_id):
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/history/<action_id>/redo', methods=['POST'])
+@edit('Redo')
 def redo_action(action_id):
     """Redo a previously undone action"""
     action = history.get_action(action_id)
@@ -1273,7 +1294,7 @@ def redo_action(action_id):
         
         elif action.action_type == ActionType.BATCH_METADATA:
             # Redo batch metadata changes
-            for filepath in action.files:
+            for filepath in track_files(action.files):
                 try:
                     new_value = action.new_values.get(filepath, '')
                     apply_metadata_to_file(filepath, {action.field: new_value})
@@ -1301,7 +1322,7 @@ def redo_action(action_id):
         
         elif action.action_type == ActionType.BATCH_ALBUM_ART:
             # Redo batch album art changes
-            for filepath in action.files:
+            for filepath in track_files(action.files):
                 try:
                     new_art_path = action.new_values.get(filepath, '')
                     if new_art_path:
@@ -1329,7 +1350,7 @@ def redo_action(action_id):
         
         elif action.action_type == ActionType.BATCH_DELETE_FIELD:
             # Redo batch field deletion
-            for filepath in action.files:
+            for filepath in track_files(action.files):
                 try:
                     success = mutagen_handler.delete_field(filepath, action.field)
                     if success:
@@ -1363,7 +1384,7 @@ def redo_action(action_id):
         
         elif action.action_type == ActionType.BATCH_CREATE_FIELD:
             # Redo batch field creation
-            for filepath in action.files:
+            for filepath in track_files(action.files):
                 try:
                     value = action.new_values.get(filepath, '')
                     field = action.field
@@ -1412,6 +1433,7 @@ def redo_action(action_id):
         return jsonify({'error': describe_error(e)}), 500
 
 @app.route('/history/clear', methods=['POST'])
+@edit('Clear history')
 def clear_history():
     """Clear all editing history"""
     try:

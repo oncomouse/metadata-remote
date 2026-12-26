@@ -27,14 +27,14 @@ backlog = 2048
 # IMPORTANT: Using single worker due to in-memory state (history, inference cache)
 # Multiple workers would each have separate state, breaking undo/redo functionality
 workers = 1
-worker_class = 'sync'
+worker_class = 'gthread'
+threads = 4
 worker_connections = 1000
 timeout = 120  # 2 minutes for long batch operations
 keepalive = 5
 
-# Restart workers after this many requests, with some variability
-max_requests = 1000
-max_requests_jitter = 100
+# Polling must not recycle a process that owns pending edits and history.
+max_requests = 0
 
 # Logging
 accesslog = '-'  # Log to stdout

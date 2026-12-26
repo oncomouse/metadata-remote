@@ -79,6 +79,14 @@ window.MetadataRemote.State = {
     // Timers and debouncing
     loadFileDebounceTimer: null,
     loadFileRequestId: 0,
+    loadFolderRequestId: 0,
+
+    // A path alone is insufficient: reopening the same file creates a new form.
+    captureSelection() {
+        const { currentFile, currentPath, loadFileRequestId } = this;
+        return () => this.currentFile === currentFile && this.currentPath === currentPath &&
+            this.loadFileRequestId === loadFileRequestId;
+    },
     
     // Keyboard navigation
     keyRepeatTimer: null,
